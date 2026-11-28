@@ -104,6 +104,12 @@ final class Settings {
         TurntableLayout(showTonearm: showTonearm, showPlinth: showPlinth)
     }
 
+    /// The speed knob on the 3D deck: slow → 33⅓ → 45 → slow.
+    func cycleSpeed() {
+        let all = Speed.allCases
+        speed = all[(all.firstIndex(of: speed)! + 1) % all.count]
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {

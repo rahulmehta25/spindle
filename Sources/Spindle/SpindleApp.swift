@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class AppModel {
     static let shared = AppModel()
 
-    let settings = Settings()
+    let settings: Settings
     let service = NowPlayingService()
     let sessions: SessionStore
     private var widget: DesktopWidgetController?
@@ -51,6 +51,14 @@ final class AppModel {
     private let isDemo = ProcessInfo.processInfo.environment["SPINDLE_DEMO"] != nil
 
     init() {
+        // Demo runs (screenshots, the scripted walkthrough) get their own
+        // throwaway settings, so clicking the speed knob there changes nothing real.
+        if isDemo, let scratch = UserDefaults(suiteName: "io.github.rahulmehta25.spindle.demo") {
+            scratch.removePersistentDomain(forName: "io.github.rahulmehta25.spindle.demo")
+            settings = Settings(defaults: scratch)
+        } else {
+            settings = Settings()
+        }
         sessions = SessionStore(retention: settings.retention.interval, persist: !isDemo)
     }
 
@@ -93,7 +101,8 @@ final class AppModel {
         _ = sessions.artworkRevision
         guard let session = sessions.sessions.first else { return [] }
         return session.albums.prefix(6).map { album in
-            DeskSleeve(id: album.id, image: sessions.artwork(for: album.coverTrack.trackKey), track: album.coverTrack)
+            DeskSleeve(id: album.id, image: sessions.artwork(for: album.coverTrack.trackKey), track: album.coverTrack,
+                       tracks: album.tracks.map(\.title))
         }
     }
 

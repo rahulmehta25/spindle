@@ -9,8 +9,12 @@ struct DeskSleeve: Equatable {
     var id: String
     var image: NSImage?
     var track: PlayedTrack
+    /// Titles of the tracks you played from this album.
+    var tracks: [String] = []
 
-    static func == (a: DeskSleeve, b: DeskSleeve) -> Bool { a.id == b.id && a.image === b.image }
+    static func == (a: DeskSleeve, b: DeskSleeve) -> Bool {
+        a.id == b.id && a.image === b.image && a.tracks == b.tracks
+    }
 }
 
 /// The 3D turntable: a SceneKit scene of a real deck lying flat on the desk,
@@ -31,33 +35,43 @@ final class SceneTurntableView: SCNView {
 
     var onToggle: (() -> Void)?
     var onPlaySleeve: ((PlayedTrack) -> Void)?
+    var onSeek: ((TimeInterval) -> Void)?
+    var onSpeedToggle: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
 
+    // Interaction state (see SceneInteraction.swift).
+    var interaction = Interaction()
+    let hoverCard = HoverCardView()
+    let tintLight = SCNNode()
+    var cameraYawOffset: CGFloat = 0
+    var cameraPitchOffset: CGFloat = 0
+    var topDown = false
+    var selfTestStarted = false
+
     private(set) var style = Style()
-    private let layout = TurntableLayout(showTonearm: true, showPlinth: true)
-    private let geometry = TonearmGeometry()
-    private let driver = SpinDriver()
+    let layout = TurntableLayout(showTonearm: true, showPlinth: true)
+    let geometry = TonearmGeometry()
+    let driver = SpinDriver()
 
-    private let root = SCNNode()
-    private let deckNode = SCNNode()
-    private let plinthNode = SCNNode()
-    private let recordNode = SCNNode()
-    private let armNode = SCNNode()
-    private let armParts = SCNNode()
-    private let ledNode = SCNNode()
-    private let sleevesNode = SCNNode()
-    private let cameraNode = SCNNode()
+    let root = SCNNode()
+    let deckNode = SCNNode()
+    let plinthNode = SCNNode()
+    let recordNode = SCNNode()
+    let armNode = SCNNode()
+    let armParts = SCNNode()
+    let ledNode = SCNNode()
+    let sleevesNode = SCNNode()
+    let cameraNode = SCNNode()
 
-    private var nowPlaying: NowPlaying?
-    private var artwork: NSImage?
-    private var renderedArtwork: NSImage?
-    private var sleeves: [DeskSleeve] = []
-    private var isPlayingTrack = false
-    private var armTimer: Timer?
-    private var spinDownTask: Task<Void, Never>?
+    var nowPlaying: NowPlaying?
+    var artwork: NSImage?
+    var renderedArtwork: NSImage?
+    var sleeves: [DeskSleeve] = []
+    var isPlayingTrack = false
+    var armTimer: Timer?
 
-    private var mouseDownEvent: NSEvent?
-    private var didDrag = false
+    var mouseDownEvent: NSEvent?
+    var didDrag = false
 
     static let plinthHeight: CGFloat = 0.26
 
@@ -84,6 +98,16 @@ final class SceneTurntableView: SCNView {
         driver.recordNode = recordNode
         applyStyle()
         frameCamera(animated: false)
+        addSubview(hoverCard)
+        hoverCard.isHidden = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, !selfTestStarted {
+            selfTestStarted = true
+            SelfTest.run(on: self)
+        }
     }
 
     @available(*, unavailable)
@@ -100,13 +124,20 @@ final class SceneTurntableView: SCNView {
 
         self.nowPlaying = nowPlaying
         if artwork !== renderedArtwork {
+            let hadArtwork = renderedArtwork != nil
             self.artwork = artwork
             renderedArtwork = artwork
-            applyRecordTexture()
+            if hadArtwork, artwork != nil, interaction.flyingSleeve == nil {
+                swapRecordAnimated()
+            } else {
+                applyRecordTexture()
+            }
+            applyTint(from: artwork)
         }
 
         if newSleeves != sleeves {
             sleeves = newSleeves
+            interaction.sleeveRest = [:]
             layoutSleeves()
             frameCamera(animated: true)
         }
@@ -126,7 +157,7 @@ final class SceneTurntableView: SCNView {
 
     // MARK: - Scene construction
 
-    private func buildLights() {
+    func buildLights() {
         let key = SCNLight()
         key.type = .directional
         key.intensity = 850
@@ -135,6 +166,16 @@ final class SceneTurntableView: SCNView {
         keyNode.position = SCNVector3(-4, 9, -3)
         keyNode.look(at: SCNVector3(0.8, 0, 0.4))
         root.addChildNode(keyNode)
+
+        // Coloured by the album art; sits over the record and washes the plinth.
+        let tint = SCNLight()
+        tint.type = .omni
+        tint.intensity = 0
+        tint.attenuationStartDistance = 0.5
+        tint.attenuationEndDistance = 2.4
+        tintLight.light = tint
+        tintLight.position = SCNVector3(-0.25, 0.9, 0.1)
+        root.addChildNode(tintLight)
 
         let fill = SCNLight()
         fill.type = .ambient
@@ -162,14 +203,14 @@ final class SceneTurntableView: SCNView {
         return node
     }
 
-    private func buildFloor() {
+    func buildFloor() {
         let shadow = Self.shadowNode(width: CGFloat(layout.widthUnits), length: CGFloat(layout.heightUnits),
                                      corner: 0.06, opacity: 0.7)
         shadow.position = SCNVector3(0.16, -Self.plinthHeight - 0.03, 0.22)
         root.addChildNode(shadow)
     }
 
-    private func buildDeck() {
+    func buildDeck() {
         let w = CGFloat(layout.widthUnits), d = CGFloat(layout.heightUnits), h = Self.plinthHeight
         let plinth = SCNBox(width: w, height: h, length: d, chamferRadius: 0.05)
         plinthNode.geometry = plinth
@@ -211,6 +252,7 @@ final class SceneTurntableView: SCNView {
         let spindle = SCNNode(geometry: SCNCylinder(radius: 0.022, height: 0.05))
         spindle.geometry?.firstMaterial = Self.material(color: NSColor(white: 0.85, alpha: 1), roughness: 0.2, metalness: 1)
         spindle.position = SCNVector3(c.x, 0.075, c.z)
+        spindle.name = "record"
         deckNode.addChildNode(spindle)
 
         buildTonearm()
@@ -219,6 +261,7 @@ final class SceneTurntableView: SCNView {
         let knob = SCNNode(geometry: SCNCylinder(radius: 0.06, height: 0.04))
         knob.geometry?.firstMaterial = Self.material(color: NSColor(white: 0.82, alpha: 1), roughness: 0.25, metalness: 1)
         knob.position = SCNVector3(w / 2 - 0.36, 0.02, d / 2 - 0.15)
+        knob.name = "knob"
         deckNode.addChildNode(knob)
         ledNode.geometry = SCNCylinder(radius: 0.022, height: 0.012)
         ledNode.position = SCNVector3(w / 2 - 0.18, 0.006, d / 2 - 0.15)
@@ -226,16 +269,16 @@ final class SceneTurntableView: SCNView {
         updateLED()
     }
 
-    private var recordCenter: SCNVector3 {
+    var recordCenter: SCNVector3 {
         SCNVector3(CGFloat(layout.recordOffset.x), 0, -CGFloat(layout.recordOffset.y))
     }
 
-    private var pivotPosition: SCNVector3 {
+    var pivotPosition: SCNVector3 {
         let c = recordCenter
         return SCNVector3(c.x + CGFloat(geometry.pivotX), 0, c.z - CGFloat(geometry.pivotY))
     }
 
-    private func buildTonearm() {
+    func buildTonearm() {
         let chrome = Self.material(color: NSColor(white: 0.86, alpha: 1), roughness: 0.18, metalness: 1)
         let black = Self.material(color: NSColor(white: 0.07, alpha: 1), roughness: 0.4)
         let p = pivotPosition
@@ -293,7 +336,7 @@ final class SceneTurntableView: SCNView {
 
     // MARK: - Materials
 
-    private func applyStyle() {
+    func applyStyle() {
         let box = plinthNode.geometry as? SCNBox
         let top = Self.material(color: .white, roughness: style.theme == .dark ? 0.22 : 0.45)
         top.diffuse.contents = PlinthRenderer.makeImage(width: 1160, height: 960, cornerRadius: 0, theme: style.theme)
@@ -308,7 +351,7 @@ final class SceneTurntableView: SCNView {
         deckNode.childNode(withName: "tonearm", recursively: false)?.isHidden = !style.showTonearm
     }
 
-    private func applyRecordTexture() {
+    func applyRecordTexture() {
         guard let record = recordNode.geometry as? SCNCylinder else { return }
         let image = RecordRenderer.makeImage(diameterPixels: 1024, artwork: artwork)
         let top = record.materials[1]
@@ -316,7 +359,7 @@ final class SceneTurntableView: SCNView {
         top.diffuse.mipFilter = .linear
     }
 
-    private func updateLED() {
+    func updateLED() {
         let on = isPlayingTrack
         let m = Self.material(color: on ? NSColor(srgbRed: 1, green: 0.38, blue: 0.2, alpha: 1)
                                         : NSColor(srgbRed: 0.3, green: 0.12, blue: 0.08, alpha: 1), roughness: 0.4)
@@ -334,7 +377,7 @@ final class SceneTurntableView: SCNView {
     }
 
     /// A soft studio backdrop for reflections: bright overhead, dim below.
-    private static func environmentImage() -> NSImage {
+    static func environmentImage() -> NSImage {
         NSImage(size: NSSize(width: 512, height: 256), flipped: false) { rect in
             NSGradient(colors: [NSColor(white: 0.08, alpha: 1), NSColor(white: 0.35, alpha: 1),
                                 NSColor(white: 0.95, alpha: 1)],
@@ -347,7 +390,7 @@ final class SceneTurntableView: SCNView {
 
     // MARK: - Sleeves
 
-    private func layoutSleeves() {
+    func layoutSleeves() {
         sleevesNode.childNodes.forEach { $0.removeFromParentNode() }
         let size: CGFloat = 1.9
         let floorY = -Self.plinthHeight
@@ -393,7 +436,9 @@ final class SceneTurntableView: SCNView {
     // MARK: - Camera
 
     /// Frames the deck (and sleeves) from above and to the front right.
-    private func frameCamera(animated: Bool) {
+    var cameraAnimationDuration: CFTimeInterval { interaction.isHovering ? 0.35 : 0.8 }
+
+    func frameCamera(animated: Bool) {
         if cameraNode.camera == nil {
             let camera = SCNCamera()
             camera.fieldOfView = 26
@@ -413,13 +458,14 @@ final class SceneTurntableView: SCNView {
         let target = SCNVector3((-halfW + maxX) / 2 - 0.05, -0.2, 0.05)
         let span = maxX + halfW
         let distance = max(9.4, span * 2.5)
-        let elevation: CGFloat = 54 * .pi / 180
-        let azimuth: CGFloat = 16 * .pi / 180
+        let elevation: CGFloat = topDown ? 84 * .pi / 180 : (54 * .pi / 180 + cameraPitchOffset)
+        let azimuth: CGFloat = topDown ? 0 : (16 * .pi / 180 + cameraYawOffset)
         let position = SCNVector3(target.x + distance * cos(elevation) * sin(azimuth),
                                   target.y + distance * sin(elevation),
                                   target.z + distance * cos(elevation) * cos(azimuth))
         SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 0.8 : 0
+        SCNTransaction.animationDuration = animated ? cameraAnimationDuration : 0
+        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
         cameraNode.position = position
         cameraNode.look(at: target)
         SCNTransaction.commit()
@@ -427,21 +473,16 @@ final class SceneTurntableView: SCNView {
 
     // MARK: - Motion
 
-    private func setContinuousRendering(_ playing: Bool) {
-        spinDownTask?.cancel()
+    func setContinuousRendering(_ playing: Bool) {
         if playing {
             rendersContinuously = true
         } else {
             // Keep drawing while the platter coasts to a stop, then go idle.
-            spinDownTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(4.5))
-                guard let self, !Task.isCancelled, !self.isPlayingTrack else { return }
-                self.rendersContinuously = false
-            }
+            renderBurst(4.5)
         }
     }
 
-    private func setArmTimer(running: Bool) {
+    func setArmTimer(running: Bool) {
         armTimer?.invalidate()
         armTimer = nil
         guard running else { return }
@@ -453,7 +494,8 @@ final class SceneTurntableView: SCNView {
         armTimer = timer
     }
 
-    private func moveArm(duration: CFTimeInterval) {
+    func moveArm(duration: CFTimeInterval) {
+        guard interaction.armDragAngle == nil else { return }
         let angle: Double
         if isPlayingTrack, let nowPlaying {
             angle = geometry.playingAngle(progress: nowPlaying.progress(at: Date()))
@@ -469,64 +511,37 @@ final class SceneTurntableView: SCNView {
         SCNTransaction.commit()
     }
 
-    // MARK: - Mouse
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownEvent = event
-        didDrag = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseDownEvent, !didDrag else { return }
-        let dx = event.locationInWindow.x - start.locationInWindow.x
-        let dy = event.locationInWindow.y - start.locationInWindow.y
-        if dx * dx + dy * dy > 9 {
-            didDrag = true
-            window?.performDrag(with: start)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        defer { mouseDownEvent = nil }
-        guard mouseDownEvent != nil, !didDrag else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        let hits = hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
-        guard let name = hits.first.flatMap({ hit in
-            sequence(first: hit.node, next: { $0.parent }).compactMap(\.name).first
-        }) else { return }
-        if name == "record" || name == "tonearm" {
-            onToggle?()
-        } else if name.hasPrefix("sleeve:"), let index = Int(name.dropFirst(7)), sleeves.indices.contains(index) {
-            onPlaySleeve?(sleeves[index].track)
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
 }
 
 /// Steps the platter on SceneKit's render thread.
-private final class SpinDriver: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
+final class SpinDriver: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
     private struct State {
         var physics = SpinPhysics()
         var playing = false
         var rpm = 100.0 / 3.0
         var lastTime: TimeInterval?
+        var held: Double?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     nonisolated(unsafe) weak var recordNode: SCNNode?
 
     func setPlaying(_ playing: Bool) { state.withLock { $0.playing = playing } }
+    /// While set, a hand is on the record: it sits at this angle.
+    func hold(at angle: Double?) { state.withLock { $0.held = angle } }
+    var currentAngle: Double { state.withLock { $0.physics.angle } }
     func setRPM(_ rpm: Double) { state.withLock { $0.rpm = rpm } }
 
     func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
         let angle: Double = state.withLock { s in
             let dt = s.lastTime.map { time - $0 } ?? 0
             s.lastTime = time
-            let target = s.playing ? SpinPhysics.angularVelocity(rpm: s.rpm) : 0
-            s.physics.step(dt: dt, targetVelocity: target)
+            if let held = s.held {
+                s.physics.hold(at: held)
+            } else {
+                let target = s.playing ? SpinPhysics.angularVelocity(rpm: s.rpm) : 0
+                s.physics.step(dt: dt, targetVelocity: target)
+            }
             return s.physics.angle
         }
         // Clockwise seen from above is a negative turn about +y.

@@ -61,6 +61,20 @@ public struct TonearmGeometry: Equatable, Sendable {
         return nil
     }
 
+    /// The arm angle that points the stylus at a deck point (record-centred
+    /// units, y away from you). Used when the arm is dragged by hand.
+    public func angle(towardX x: Double, y: Double) -> Double {
+        atan2(x - pivotX, pivotY - y)
+    }
+
+    /// Fraction through the track for a stylus at `angle`, or nil when the
+    /// stylus is off the grooved area (on the rest, or past the label).
+    public func progress(atAngle angle: Double, tolerance: Double = 0.04) -> Double? {
+        let r = distanceFromCenter(at: angle)
+        guard r <= outerGroove + tolerance, r >= innerGroove - tolerance else { return nil }
+        return min(max((outerGroove - r) / (outerGroove - innerGroove), 0), 1)
+    }
+
     /// Where the arm sits for a given fraction through the track. Unknown
     /// progress (radio, streams) keeps the stylus on the lead-in groove.
     public func playingAngle(progress: Double?) -> Double {

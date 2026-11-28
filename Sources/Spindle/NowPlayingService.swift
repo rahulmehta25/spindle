@@ -184,6 +184,24 @@ final class NowPlayingService {
         }
     }
 
+    /// Jumps to a point in the current track (tonearm drag, record scratch).
+    func seek(to seconds: TimeInterval) {
+        guard !isDemo else {
+            if var np = nowPlaying {
+                np.position = max(0, min(seconds, np.duration ?? seconds))
+                np.capturedAt = Date()
+                nowPlaying = np
+            }
+            return
+        }
+        guard let source = nowPlaying?.source, isRunning(source) else { return }
+        _ = try? runner.run(PlayerScripts.seek(to: seconds, for: source))
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            self?.refresh()
+        }
+    }
+
     /// Plays a track from the session shelf again. This may launch the player,
     /// which is fine here: the user clicked a sleeve to ask for it.
     func play(_ track: PlayedTrack) {

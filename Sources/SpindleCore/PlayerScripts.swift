@@ -77,6 +77,14 @@ public enum PlayerScripts {
     end tell
     """
 
+    /// Jumps to `seconds` into the current track. Formatted with a "." decimal
+    /// separator whatever the user's locale, since AppleScript source expects it.
+    public static func seek(to seconds: Double, for source: PlayerSource) -> String {
+        let app = source == .spotify ? "Spotify" : "Music"
+        let value = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), max(0, seconds))
+        return "tell application \"\(app)\" to set player position to \(value)"
+    }
+
     public static func command(_ command: PlayerCommand, for source: PlayerSource) -> String {
         let app = source == .spotify ? "Spotify" : "Music"
         return "tell application \"\(app)\" to \(command.rawValue)"

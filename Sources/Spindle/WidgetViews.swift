@@ -44,6 +44,8 @@ struct WidgetRootView: View {
                         sleeves: settings.showShelf ? model.deskSleeves() : [],
                         onToggle: { service.send(.playPause) },
                         onPlaySleeve: { service.play($0) },
+                        onSeek: { service.seek(to: $0) },
+                        onSpeedToggle: { settings.cycleSpeed() },
                         menuProvider: { model.makeContextMenu() }
                     )
                 } else {
@@ -138,6 +140,8 @@ struct SceneTurntableRepresentable: NSViewRepresentable {
     var sleeves: [DeskSleeve]
     var onToggle: () -> Void
     var onPlaySleeve: (PlayedTrack) -> Void
+    var onSeek: (TimeInterval) -> Void
+    var onSpeedToggle: () -> Void
     var menuProvider: () -> NSMenu?
 
     func makeNSView(context: Context) -> SceneTurntableView {
@@ -147,6 +151,8 @@ struct SceneTurntableRepresentable: NSViewRepresentable {
     func updateNSView(_ view: SceneTurntableView, context: Context) {
         view.onToggle = onToggle
         view.onPlaySleeve = onPlaySleeve
+        view.onSeek = onSeek
+        view.onSpeedToggle = onSpeedToggle
         view.menuProvider = menuProvider
         view.update(style: style, nowPlaying: nowPlaying, artwork: artwork, sleeves: sleeves)
     }
