@@ -115,12 +115,13 @@ private final class Walkthrough {
         guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: clicks, pressure: 1) else { return }
-        switch type {
-        case .mouseMoved: view.mouseMoved(with: event)
-        case .leftMouseDown: view.mouseDown(with: event)
-        case .leftMouseDragged: view.mouseDragged(with: event)
-        case .leftMouseUp: view.mouseUp(with: event)
-        default: break
+        // Clicks and drags go through the window, like real ones: hit testing,
+        // first-mouse handling and drag routing all run. Moves come from the
+        // tracking area in real use, so they go straight to the view.
+        if type == .mouseMoved {
+            view.mouseMoved(with: event)
+        } else {
+            window.sendEvent(event)
         }
     }
 
