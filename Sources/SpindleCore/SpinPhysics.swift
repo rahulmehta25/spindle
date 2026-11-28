@@ -30,6 +30,21 @@ public struct SpinPhysics: Sendable, Equatable {
         abs(velocity - target) <= tolerance
     }
 
+    /// A hand on the record: pins it at `angle` with no velocity. Releasing
+    /// is just stepping again; the platter picks the record back up with the
+    /// normal spin-up curve.
+    public mutating func hold(at angle: Double) {
+        let wrapped = angle.truncatingRemainder(dividingBy: 2 * .pi)
+        self.angle = wrapped < 0 ? wrapped + 2 * .pi : wrapped
+        velocity = 0
+    }
+
+    /// Seconds of audio that pass under the stylus for `radians` of rotation.
+    public static func seconds(forRotation radians: Double, rpm: Double) -> Double {
+        guard rpm > 0 else { return 0 }
+        return radians / (2 * .pi) * (60 / rpm)
+    }
+
     public mutating func step(dt rawDt: Double, targetVelocity: Double) {
         guard rawDt > 0 else { return }
         // Clamp so a long stall (sleep, a dropped frame burst) does not teleport the record.

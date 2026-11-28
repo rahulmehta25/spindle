@@ -174,6 +174,46 @@ struct SpinPhysicsTests {
     }
 }
 
+@Suite("Hands-on controls")
+struct HandsOnTests {
+    let arm = TonearmGeometry()
+
+    @Test func holdingTheRecordStopsItWhereItIs() {
+        var physics = SpinPhysics()
+        for _ in 0..<120 { physics.step(dt: 1.0 / 60, targetVelocity: 3.49) }
+        physics.hold(at: -0.5)
+        #expect(physics.velocity == 0)
+        #expect(abs(physics.angle - (2 * .pi - 0.5)) < 1e-9)
+        physics.step(dt: 1.0 / 60, targetVelocity: 3.49)
+        #expect(physics.velocity > 0) // the platter picks it back up
+    }
+
+    @Test func oneTurnAt33IsAboutOnePointEightSeconds() {
+        #expect(abs(SpinPhysics.seconds(forRotation: 2 * .pi, rpm: 100.0 / 3.0) - 1.8) < 1e-9)
+        #expect(SpinPhysics.seconds(forRotation: -.pi, rpm: 100.0 / 3.0) < 0)
+    }
+
+    @Test(arguments: [0.0, 0.25, 0.5, 0.9, 1.0])
+    func draggingTheArmRoundTripsToProgress(progress: Double) throws {
+        let angle = arm.playingAngle(progress: progress)
+        let stylus = arm.stylus(at: angle)
+        let pointed = arm.angle(towardX: stylus.x, y: stylus.y)
+        #expect(abs(pointed - angle) < 1e-9)
+        let back = try #require(arm.progress(atAngle: pointed))
+        #expect(abs(back - progress) < 1e-6)
+    }
+
+    @Test func armOnTheRestIsNotASeek() {
+        #expect(arm.progress(atAngle: arm.restAngle) == nil)
+    }
+
+    @Test func seekScriptUsesADotDecimalSeparator() {
+        let script = PlayerScripts.seek(to: 83.456, for: .spotify)
+        #expect(script == "tell application \"Spotify\" to set player position to 83.46")
+        #expect(PlayerScripts.seek(to: -4, for: .music).hasSuffix("to 0.00"))
+    }
+}
+
 @Suite("Tonearm and layout geometry")
 struct GeometryTests {
     let arm = TonearmGeometry()
