@@ -4,6 +4,11 @@ import SpindleCore
 
 /// The turntable, built from Core Animation layers.
 ///
+/// Every part lives on a `CATransformLayer` "deck" at its real height above
+/// the plinth (platter, record, arm, pivot cap). In 3D mode the deck leans
+/// back and is viewed in perspective, so those heights turn into parallax, the
+/// plinth shows its front edge, and the arm's shadow falls on the record.
+///
 /// Only two things move: the record layer (rotated each display-link frame by
 /// `SpinPhysics`) and the tonearm (animated between rest and the groove that
 /// matches the track position). The display link pauses whenever the record is
@@ -14,15 +19,20 @@ final class TurntableView: NSView {
         var theme: Settings.Theme = .dark
         var showTonearm = true
         var showPlinth = true
+        var perspective = true
         var rpm: Double = 100.0 / 3.0
 
-        var layout: TurntableLayout { TurntableLayout(showTonearm: showTonearm, showPlinth: showPlinth) }
+        var layout: TurntableLayout {
+            TurntableLayout(showTonearm: showTonearm, showPlinth: showPlinth,
+                            tilt: perspective ? Settings.tilt : 0)
+        }
     }
 
     var style = Style() {
         didSet {
             guard style != oldValue else { return }
             applyColors()
+            renderedPlinthKey = nil
             needsLayout = true
         }
     }
@@ -30,13 +40,35 @@ final class TurntableView: NSView {
     var onClick: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
 
-    // Layers, back to front.
-    private let plinthLayer = CAGradientLayer()
+    /// Heights above the plinth surface, in record radii.
+    private enum Height {
+        static let platterSide: CGFloat = 0
+        static let platter: CGFloat = 0.03
+        static let record: CGFloat = 0.04
+        static let armShadow: CGFloat = 0.042
+        static let pivotBase: CGFloat = 0.03
+        static let restPost: CGFloat = 0.05
+        static let arm: CGFloat = 0.085
+        static let pivotCap: CGFloat = 0.09
+    }
+
+    // Containers.
+    private let perspectiveLayer = CALayer()
+    private let deck = CATransformLayer()
+
+    // Deck layers, back to front.
+    private let groundShadowLayer = CALayer()
+    private let plinthEdgeLayer = CAGradientLayer()
+    private let plinthLayer = CALayer()
+    private let ledLayer = CALayer()
+    private let knobLayer = CALayer()
+    private let platterSideLayer = CALayer()
     private let platterLayer = CALayer()
     private let recordShadowLayer = CALayer()
     private let recordLayer = CALayer()
     private let sheenLayer = CAGradientLayer()
     private let sheenMask = CAShapeLayer()
+    private let armShadowLayer = CALayer()
     private let restPostLayer = CALayer()
     private let pivotBaseLayer = CALayer()
     private let armLayer = CALayer()
@@ -56,6 +88,7 @@ final class TurntableView: NSView {
     private var isPlaying = false
     private var renderedDiameter = 0
     private var renderedArtwork: NSImage?
+    private var renderedPlinthKey: String?
     private var recordRadius: CGFloat = 0
 
     private var mouseDownEvent: NSEvent?
@@ -87,6 +120,7 @@ final class TurntableView: NSView {
             if playing { startSpinning() }
             setArmTimer(running: playing)
             moveArm(duration: 0.9, timing: .easeInEaseOut)
+            updateLED(animated: true)
         } else if playing {
             moveArm(duration: 1.0, timing: .linear)
         }
@@ -96,71 +130,93 @@ final class TurntableView: NSView {
 
     private func buildLayers() {
         guard let root = layer else { return }
-        let all: [CALayer] = [
-            plinthLayer, platterLayer, recordShadowLayer, recordLayer, sheenLayer,
-            restPostLayer, pivotBaseLayer, armLayer, pivotCapLayer,
+        root.addSublayer(perspectiveLayer)
+        perspectiveLayer.addSublayer(deck)
+
+        let parts: [CALayer] = [
+            groundShadowLayer, plinthEdgeLayer, plinthLayer, ledLayer, knobLayer,
+            platterSideLayer, platterLayer, recordShadowLayer, recordLayer, sheenLayer,
+            armShadowLayer, restPostLayer, pivotBaseLayer, armLayer, pivotCapLayer,
         ]
-        all.forEach(root.addSublayer)
+        parts.forEach(deck.addSublayer)
         [tubeLayer, counterweightLayer, headshellLayer].forEach(armLayer.addSublayer)
 
         recordLayer.contentsGravity = .resize
         recordLayer.minificationFilter = .trilinear
         recordLayer.magnificationFilter = .linear
+        plinthLayer.contentsGravity = .resize
 
+        groundShadowLayer.shadowColor = NSColor.black.cgColor
         recordShadowLayer.backgroundColor = NSColor.black.cgColor
         recordShadowLayer.shadowColor = NSColor.black.cgColor
         recordShadowLayer.shadowOpacity = 0.5
+        armShadowLayer.shadowColor = NSColor.black.cgColor
+        armShadowLayer.shadowOpacity = 0.45
 
         sheenLayer.type = .conic
         sheenLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
         sheenLayer.endPoint = CGPoint(x: 0.5, y: 1)
         sheenLayer.colors = [
-            NSColor.clear, NSColor.white.withAlphaComponent(0.09), NSColor.clear, NSColor.clear,
+            NSColor.clear, NSColor.white.withAlphaComponent(0.10), NSColor.clear, NSColor.clear,
             NSColor.white.withAlphaComponent(0.06), NSColor.clear, NSColor.clear,
         ].map(\.cgColor)
         sheenLayer.locations = [0, 0.07, 0.17, 0.5, 0.57, 0.67, 1]
         sheenMask.fillRule = .evenOdd
         sheenLayer.mask = sheenMask
 
-        plinthLayer.borderWidth = 1
+        ledLayer.shadowColor = NSColor(srgbRed: 1, green: 0.35, blue: 0.2, alpha: 1).cgColor
+        ledLayer.shadowOffset = .zero
         tubeLayer.lineWidth = 0.5
         headshellLayer.lineWidth = 0.5
     }
 
     private func applyColors() {
-        let dark = style.theme == .dark
+        let theme = style.theme
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        plinthLayer.colors = dark
-            ? [NSColor(srgbRed: 0.14, green: 0.14, blue: 0.15, alpha: 1).cgColor,
-               NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1).cgColor]
-            : [NSColor(srgbRed: 0.96, green: 0.95, blue: 0.93, alpha: 1).cgColor,
-               NSColor(srgbRed: 0.86, green: 0.85, blue: 0.83, alpha: 1).cgColor]
-        plinthLayer.borderColor = dark
-            ? NSColor.white.withAlphaComponent(0.07).cgColor
-            : NSColor.black.withAlphaComponent(0.08).cgColor
-        platterLayer.backgroundColor = dark
-            ? NSColor(srgbRed: 0.19, green: 0.19, blue: 0.2, alpha: 1).cgColor
-            : NSColor(srgbRed: 0.72, green: 0.72, blue: 0.74, alpha: 1).cgColor
 
-        let metal = NSColor(srgbRed: 0.80, green: 0.81, blue: 0.83, alpha: 1).cgColor
+        let edge = PlinthRenderer.edgeColors(for: theme)
+        plinthEdgeLayer.colors = edge.map(\.cgColor)
+
+        let aluminium = theme != .light
+        platterLayer.backgroundColor = (aluminium
+            ? NSColor(srgbRed: 0.74, green: 0.75, blue: 0.77, alpha: 1)
+            : NSColor(srgbRed: 0.70, green: 0.70, blue: 0.72, alpha: 1)).cgColor
+        platterSideLayer.backgroundColor = NSColor(srgbRed: 0.36, green: 0.36, blue: 0.38, alpha: 1).cgColor
+
+        let metal = NSColor(srgbRed: 0.82, green: 0.83, blue: 0.85, alpha: 1).cgColor
         let metalEdge = NSColor(srgbRed: 0.42, green: 0.42, blue: 0.45, alpha: 1).cgColor
-        let charcoal = NSColor(srgbRed: 0.17, green: 0.17, blue: 0.18, alpha: 1).cgColor
-        pivotBaseLayer.backgroundColor = dark
-            ? NSColor(srgbRed: 0.24, green: 0.24, blue: 0.26, alpha: 1).cgColor
-            : NSColor(srgbRed: 0.78, green: 0.78, blue: 0.80, alpha: 1).cgColor
+        let charcoal = NSColor(srgbRed: 0.15, green: 0.15, blue: 0.16, alpha: 1).cgColor
+        pivotBaseLayer.backgroundColor = (theme == .light
+            ? NSColor(srgbRed: 0.78, green: 0.78, blue: 0.80, alpha: 1)
+            : NSColor(srgbRed: 0.22, green: 0.22, blue: 0.24, alpha: 1)).cgColor
         pivotBaseLayer.borderColor = NSColor.black.withAlphaComponent(0.3).cgColor
         pivotBaseLayer.borderWidth = 1
         pivotCapLayer.backgroundColor = metal
         pivotCapLayer.borderColor = metalEdge
         pivotCapLayer.borderWidth = 0.5
         restPostLayer.backgroundColor = charcoal
+        knobLayer.backgroundColor = metal
+        knobLayer.borderColor = metalEdge
+        knobLayer.borderWidth = 0.5
         tubeLayer.fillColor = metal
         tubeLayer.strokeColor = metalEdge
         counterweightLayer.fillColor = charcoal
         counterweightLayer.strokeColor = metalEdge
         headshellLayer.fillColor = charcoal
         headshellLayer.strokeColor = metalEdge
+        CATransaction.commit()
+        updateLED(animated: false)
+    }
+
+    private func updateLED(animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.4 : 0)
+        if !animated { CATransaction.setDisableActions(true) }
+        ledLayer.backgroundColor = (isPlaying
+            ? NSColor(srgbRed: 1, green: 0.42, blue: 0.25, alpha: 1)
+            : NSColor(srgbRed: 0.35, green: 0.16, blue: 0.12, alpha: 1)).cgColor
+        ledLayer.shadowOpacity = isPlaying ? 0.9 : 0
         CATransaction.commit()
     }
 
@@ -171,36 +227,89 @@ final class TurntableView: NSView {
         let layout = style.layout
         let w = Double(bounds.width), h = Double(bounds.height)
         let r = CGFloat(layout.recordRadius(fittingWidth: w, height: h))
-        let centre = layout.recordCenter(fittingWidth: w, height: h)
-        let c = CGPoint(x: centre.x, y: centre.y)
         recordRadius = r
         guard r > 1 else { return }
+        let origin = layout.deckOrigin(fittingWidth: w, height: h)
+        let deckW = CGFloat(layout.widthUnits) * r, deckH = CGFloat(layout.heightUnits) * r
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        let boxW = CGFloat(layout.widthUnits) * r, boxH = CGFloat(layout.heightUnits) * r
-        plinthLayer.frame = CGRect(x: c.x - CGFloat(layout.paddingUnits + 1) * r,
-                                   y: c.y - CGFloat(layout.paddingUnits + 1) * r,
-                                   width: boxW, height: boxH)
-        plinthLayer.cornerRadius = r * 0.09
-        plinthLayer.isHidden = !style.showPlinth
+        // Perspective container: its centre is where the deck origin projects to.
+        perspectiveLayer.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
+        perspectiveLayer.position = CGPoint(x: origin.x, y: origin.y)
+        var perspective = CATransform3DIdentity
+        if layout.isPerspective {
+            perspective.m34 = -1 / (CGFloat(TurntableLayout.eyeDistanceUnits) * r)
+        }
+        perspectiveLayer.sublayerTransform = perspective
 
+        // Deck: origin at the centre of the plinth box.
+        deck.bounds = CGRect(x: -deckW / 2, y: -deckH / 2, width: deckW, height: deckH)
+        deck.position = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        deck.transform = CATransform3DMakeRotation(-CGFloat(layout.tilt), 1, 0, 0)
+
+        let plinthRect = deck.bounds
+        let showPlinth = style.showPlinth
+        let thickness = CGFloat(TurntableLayout.plinthThicknessUnits) * r
+        let c = CGPoint(x: CGFloat(layout.recordOffset.x) * r, y: CGFloat(layout.recordOffset.y) * r)
+
+        // Plinth top, front edge and the shadow it casts on the desk.
+        plinthLayer.frame = plinthRect
+        plinthLayer.isHidden = !showPlinth
+        renderPlinthIfNeeded(size: plinthRect.size, radius: r * 0.09)
+
+        plinthEdgeLayer.isHidden = !(showPlinth && layout.isPerspective)
+        plinthEdgeLayer.bounds = CGRect(x: 0, y: 0, width: plinthRect.width - r * 0.02, height: thickness)
+        plinthEdgeLayer.anchorPoint = CGPoint(x: 0.5, y: 1)
+        plinthEdgeLayer.position = CGPoint(x: 0, y: plinthRect.minY)
+        plinthEdgeLayer.cornerRadius = r * 0.03
+        // Hinge the face down from the plinth's front edge.
+        plinthEdgeLayer.transform = CATransform3DMakeRotation(.pi / 2, 1, 0, 0)
+
+        let shadowRect = showPlinth ? plinthRect.insetBy(dx: r * 0.04, dy: r * 0.04) : square(c, r * 0.98)
+        groundShadowLayer.frame = shadowRect
+        groundShadowLayer.zPosition = showPlinth ? -thickness : -0.01 * r
+        groundShadowLayer.shadowPath = showPlinth
+            ? CGPath(roundedRect: CGRect(origin: .zero, size: shadowRect.size), cornerWidth: r * 0.1, cornerHeight: r * 0.1, transform: nil)
+            : CGPath(ellipseIn: CGRect(origin: .zero, size: shadowRect.size), transform: nil)
+        groundShadowLayer.shadowOpacity = layout.isPerspective ? 0.55 : 0
+        groundShadowLayer.shadowRadius = r * 0.08
+        groundShadowLayer.shadowOffset = CGSize(width: 0, height: -r * 0.04)
+
+        // Speed knob and strobe light in the front-right corner.
+        let ledCentre = CGPoint(x: plinthRect.maxX - r * 0.17, y: plinthRect.minY + r * 0.13)
+        ledLayer.frame = square(ledCentre, r * 0.022)
+        ledLayer.cornerRadius = r * 0.022
+        ledLayer.shadowRadius = r * 0.03
+        ledLayer.zPosition = 0.005 * r
+        knobLayer.frame = square(CGPoint(x: ledCentre.x - r * 0.17, y: ledCentre.y), r * 0.05)
+        knobLayer.cornerRadius = r * 0.05
+        knobLayer.zPosition = 0.015 * r
+        [ledLayer, knobLayer].forEach { $0.isHidden = !showPlinth || !style.showTonearm }
+
+        // Platter, record and sheen.
         let platterR = r * 1.035
-        platterLayer.frame = square(c, platterR)
-        platterLayer.cornerRadius = platterR
-        platterLayer.isHidden = !style.showPlinth
+        for (layer, height) in [(platterSideLayer, Height.platterSide), (platterLayer, Height.platter)] {
+            layer.frame = square(c, platterR)
+            layer.cornerRadius = platterR
+            layer.zPosition = height * r
+            layer.isHidden = !showPlinth
+        }
 
         recordShadowLayer.frame = square(c, r)
         recordShadowLayer.cornerRadius = r
-        recordShadowLayer.shadowRadius = r * 0.035
-        recordShadowLayer.shadowOffset = CGSize(width: 0, height: -r * 0.015)
+        recordShadowLayer.zPosition = Height.platter * r + 0.5
+        recordShadowLayer.shadowRadius = r * 0.03
+        recordShadowLayer.shadowOffset = CGSize(width: 0, height: -r * 0.012)
         recordShadowLayer.shadowPath = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r), transform: nil)
 
         recordLayer.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
         recordLayer.position = c
+        recordLayer.zPosition = Height.record * r
 
         sheenLayer.frame = square(c, r)
+        sheenLayer.zPosition = Height.record * r + 0.5
         let ring = CGMutablePath()
         ring.addEllipse(in: CGRect(x: r * 0.015, y: r * 0.015, width: r * 1.97, height: r * 1.97))
         let label = r * RecordRenderer.labelFraction
@@ -208,37 +317,50 @@ final class TurntableView: NSView {
         sheenMask.frame = sheenLayer.bounds
         sheenMask.path = ring
 
-        layoutTonearm(center: c, radius: r)
+        layoutTonearm(center: c, radius: r, perspective: layout.isPerspective)
         CATransaction.commit()
 
         renderRecordIfNeeded()
         moveArm(duration: 0, timing: .linear)
     }
 
-    private func layoutTonearm(center c: CGPoint, radius r: CGFloat) {
+    private func layoutTonearm(center c: CGPoint, radius r: CGFloat, perspective: Bool) {
         let hidden = !style.showTonearm
-        [restPostLayer, pivotBaseLayer, armLayer, pivotCapLayer].forEach { $0.isHidden = hidden }
+        [restPostLayer, pivotBaseLayer, armLayer, pivotCapLayer, armShadowLayer].forEach { $0.isHidden = hidden }
 
         let pivot = CGPoint(x: c.x + CGFloat(geometry.pivotX) * r, y: c.y + CGFloat(geometry.pivotY) * r)
         let length = CGFloat(geometry.armLength) * r
 
         pivotBaseLayer.frame = square(pivot, r * 0.15)
         pivotBaseLayer.cornerRadius = r * 0.15
+        pivotBaseLayer.zPosition = Height.pivotBase * r
         pivotCapLayer.frame = square(pivot, r * 0.065)
         pivotCapLayer.cornerRadius = r * 0.065
+        pivotCapLayer.zPosition = Height.pivotCap * r
 
         let rest = geometry.restAngle
         let along = 0.7 * length
         let post = CGPoint(x: pivot.x + along * CGFloat(sin(rest)), y: pivot.y - along * CGFloat(cos(rest)))
         restPostLayer.frame = square(post, r * 0.038)
         restPostLayer.cornerRadius = r * 0.038
+        restPostLayer.zPosition = Height.restPost * r
 
         // Arm coordinates: pivot at the origin, the arm hanging down -y.
         let armBounds = CGRect(x: -0.2 * r, y: -(length + 0.15 * r), width: 0.4 * r, height: length + 0.5 * r)
-        armLayer.setAffineTransform(.identity)
-        armLayer.bounds = armBounds
-        armLayer.anchorPoint = CGPoint(x: -armBounds.minX / armBounds.width, y: -armBounds.minY / armBounds.height)
+        let anchor = CGPoint(x: -armBounds.minX / armBounds.width, y: -armBounds.minY / armBounds.height)
+        for container in [armLayer, armShadowLayer] {
+            container.setAffineTransform(.identity)
+            container.bounds = armBounds
+            container.anchorPoint = anchor
+        }
         armLayer.position = pivot
+        armLayer.zPosition = Height.arm * r
+        // The arm floats above the record, so its shadow lands offset from it.
+        armShadowLayer.position = CGPoint(x: pivot.x + r * 0.03, y: pivot.y - r * 0.045)
+        armShadowLayer.zPosition = Height.armShadow * r
+        armShadowLayer.shadowRadius = r * 0.014
+        armShadowLayer.shadowOffset = .zero
+        armShadowLayer.shadowOpacity = perspective ? 0.5 : 0.35
 
         for shape in [tubeLayer, counterweightLayer, headshellLayer] {
             shape.bounds = armBounds
@@ -246,21 +368,29 @@ final class TurntableView: NSView {
         }
 
         let tubeWidth = max(2, r * 0.034)
-        tubeLayer.path = CGPath(
+        let tube = CGPath(
             roundedRect: CGRect(x: -tubeWidth / 2, y: -length + 0.08 * r, width: tubeWidth, height: length + 0.14 * r),
             cornerWidth: tubeWidth / 2, cornerHeight: tubeWidth / 2, transform: nil)
-
-        counterweightLayer.path = CGPath(
+        let weight = CGPath(
             roundedRect: CGRect(x: -0.06 * r, y: 0.12 * r, width: 0.12 * r, height: 0.17 * r),
             cornerWidth: 0.025 * r, cornerHeight: 0.025 * r, transform: nil)
-
         let head = CGMutablePath()
         head.move(to: CGPoint(x: -0.035 * r, y: -length + 0.13 * r))
         head.addLine(to: CGPoint(x: 0.04 * r, y: -length + 0.11 * r))
         head.addLine(to: CGPoint(x: 0.05 * r, y: -length - 0.04 * r))
         head.addLine(to: CGPoint(x: -0.028 * r, y: -length - 0.02 * r))
         head.closeSubpath()
+        tubeLayer.path = tube
+        counterweightLayer.path = weight
         headshellLayer.path = head
+
+        // Shadow paths use the layer's bounds coordinates, the same pivot-centred
+        // space as the shape layers.
+        let silhouette = CGMutablePath()
+        silhouette.addPath(tube)
+        silhouette.addPath(weight)
+        silhouette.addPath(head)
+        armShadowLayer.shadowPath = silhouette
     }
 
     private func square(_ centre: CGPoint, _ radius: CGFloat) -> CGRect {
@@ -270,7 +400,8 @@ final class TurntableView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         renderedDiameter = 0
-        renderRecordIfNeeded()
+        renderedPlinthKey = nil
+        needsLayout = true
     }
 
     override func viewDidMoveToWindow() {
@@ -279,8 +410,12 @@ final class TurntableView: NSView {
         if window != nil, isPlaying || !physics.isAtRest { startSpinning() }
     }
 
+    private var backingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    }
+
     private func renderRecordIfNeeded() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let scale = backingScale
         let diameter = Int((recordRadius * 2 * scale).rounded(.up))
         guard diameter > 16, diameter != renderedDiameter || artwork !== renderedArtwork else { return }
         renderedDiameter = diameter
@@ -291,6 +426,17 @@ final class TurntableView: NSView {
         recordLayer.contents = image
         recordLayer.contentsScale = scale
         CATransaction.commit()
+    }
+
+    private func renderPlinthIfNeeded(size: CGSize, radius: CGFloat) {
+        let scale = backingScale
+        let key = "\(style.theme.rawValue)-\(Int(size.width * scale))x\(Int(size.height * scale))"
+        guard size.width > 1, key != renderedPlinthKey else { return }
+        renderedPlinthKey = key
+        plinthLayer.contents = PlinthRenderer.makeImage(
+            width: Int(size.width * scale), height: Int(size.height * scale),
+            cornerRadius: radius * scale, theme: style.theme)
+        plinthLayer.contentsScale = scale
     }
 
     // MARK: - Motion
@@ -353,7 +499,9 @@ final class TurntableView: NSView {
         } else {
             CATransaction.setDisableActions(true)
         }
-        armLayer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(angle)))
+        let rotation = CGAffineTransform(rotationAngle: CGFloat(angle))
+        armLayer.setAffineTransform(rotation)
+        armShadowLayer.setAffineTransform(rotation)
         CATransaction.commit()
     }
 

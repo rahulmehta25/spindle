@@ -15,6 +15,11 @@ final class NowPlayingService {
     /// A player that is running but that Spindle is not allowed to script.
     private(set) var needsPermission: PlayerSource?
 
+    /// Called after every refresh with what is on screen, for the session log.
+    @ObservationIgnored var onRefresh: ((NowPlaying?) -> Void)?
+    /// Called when artwork for a track arrives.
+    @ObservationIgnored var onArtwork: ((NSImage, String) -> Void)?
+
     @ObservationIgnored private let runner = ScriptRunner()
     @ObservationIgnored private var lastActive: PlayerSource?
     @ObservationIgnored private var pollTimer: Timer?
@@ -102,6 +107,7 @@ final class NowPlayingService {
         let chosen = SourceArbiter.choose(candidates, preferred: lastActive)
         if let chosen, chosen.isPlaying { lastActive = chosen.source }
         apply(chosen, at: now)
+        onRefresh?(nowPlaying)
     }
 
     private func apply(_ snapshot: NowPlaying?, at date: Date) {
@@ -131,6 +137,7 @@ final class NowPlayingService {
 
         if let cached = artworkCache.object(forKey: key as NSString) {
             artwork = cached
+            onArtwork?(cached, key)
             return
         }
 
@@ -154,7 +161,10 @@ final class NowPlayingService {
     }
 
     private func store(_ image: NSImage?, for key: String) {
-        if let image { artworkCache.setObject(image, forKey: key as NSString) }
+        if let image {
+            artworkCache.setObject(image, forKey: key as NSString)
+            onArtwork?(image, key)
+        }
         artwork = image
     }
 
@@ -170,6 +180,26 @@ final class NowPlayingService {
         // Players post their notification a beat later; refresh sooner for a snappy UI.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
+            self?.refresh()
+        }
+    }
+
+    /// Plays a track from the session shelf again. This may launch the player,
+    /// which is fine here: the user clicked a sleeve to ask for it.
+    func play(_ track: PlayedTrack) {
+        guard !isDemo else { return }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ":"))
+        guard !track.trackID.isEmpty, track.trackID.unicodeScalars.allSatisfy(allowed.contains) else { return }
+        let script: String
+        switch track.source {
+        case .spotify:
+            script = "tell application \"Spotify\" to play track \"\(track.trackID)\""
+        case .music:
+            script = "tell application \"Music\" to play (first track of library playlist 1 whose persistent ID is \"\(track.trackID)\")"
+        }
+        _ = try? runner.run(script)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
             self?.refresh()
         }
     }

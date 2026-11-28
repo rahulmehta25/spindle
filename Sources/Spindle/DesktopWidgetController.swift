@@ -15,18 +15,7 @@ final class DesktopWidgetController {
 
     init(model: AppModel) {
         self.model = model
-        window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: WidgetMetrics.windowSize(for: model.settings)),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.isReleasedWhenClosed = false
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        window = DesktopWindow.make(size: WidgetMetrics.windowSize(for: model.settings))
 
         let host = NSHostingView(rootView: WidgetRootView(model: model))
         host.sizingOptions = []
@@ -54,7 +43,7 @@ final class DesktopWidgetController {
         withObservationTracking {
             let settings = model.settings
             _ = (settings.size, settings.showTonearm, settings.showPlinth, settings.showCaption,
-                 settings.locked, settings.hideWhenIdle)
+                 settings.locked, settings.hideWhenIdle, settings.perspective)
             _ = model.service.nowPlaying == nil
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -115,6 +104,8 @@ final class DesktopWidgetController {
             window.setFrameTopLeftPoint(defaultTopLeft())
         }
     }
+
+    var frame: NSRect { window.frame }
 
     func resetPosition() {
         window.setFrameTopLeftPoint(defaultTopLeft())
