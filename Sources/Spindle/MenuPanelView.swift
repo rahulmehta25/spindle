@@ -28,6 +28,7 @@ struct MenuPanelView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                Toggle("3D desk view", isOn: $settings.perspective)
                 Toggle("Tonearm", isOn: $settings.showTonearm)
                 Toggle("Turntable base", isOn: $settings.showPlinth)
                 Toggle("Track title under the record", isOn: $settings.showCaption)
@@ -45,8 +46,23 @@ struct MenuPanelView: View {
 
             Divider()
 
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Session shelf", isOn: $settings.showShelf)
+                    .toggleStyle(.checkbox)
+                Text("The albums you played lie next to the turntable as sleeves, and clear out after the time below.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                LabeledPicker(title: "Keep", selection: $settings.retention, options: Settings.Retention.allCases) { $0.label }
+                Button("Clear listening history", role: .destructive) { model.sessions.clear() }
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .disabled(model.sessions.sessions.isEmpty)
+            }
+
+            Divider()
+
             HStack {
-                Button("Reset widget position") { model.resetWidgetPosition() }
+                Button("Reset widget positions") { model.resetWidgetPosition() }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")

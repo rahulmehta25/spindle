@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SpindleCore
 import SwiftUI
 
@@ -30,6 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppModel.shared.start()
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AppModel.shared.stop()
+    }
 }
 
 /// Owns the long-lived objects. A singleton because SwiftUI builds the menu bar
@@ -40,16 +45,64 @@ final class AppModel {
 
     let settings = Settings()
     let service = NowPlayingService()
+    let sessions: SessionStore
     private var widget: DesktopWidgetController?
+    private var shelf: ShelfWindowController?
+    private let isDemo = ProcessInfo.processInfo.environment["SPINDLE_DEMO"] != nil
+
+    init() {
+        sessions = SessionStore(retention: settings.retention.interval, persist: !isDemo)
+    }
 
     func start() {
         guard widget == nil else { return }
+        service.onRefresh = { [sessions] snapshot in sessions.record(snapshot) }
+        service.onArtwork = { [sessions] image, key in sessions.storeArtwork(image, for: key) }
         service.start()
-        widget = DesktopWidgetController(model: self)
+        if isDemo { sessions.seedDemo() }
+        sessions.start()
+        let widget = DesktopWidgetController(model: self)
+        self.widget = widget
+        shelf = ShelfWindowController(model: self) { [weak widget] in widget?.frame ?? .zero }
+        trackRetention()
+    }
+
+    func stop() {
+        sessions.saveIfNeeded()
+    }
+
+    private func trackRetention() {
+        withObservationTracking {
+            _ = settings.retention
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sessions.setRetention(self.settings.retention.interval)
+                self.trackRetention()
+            }
+        }
     }
 
     func resetWidgetPosition() {
         widget?.resetPosition()
+        shelf?.resetPosition()
+    }
+
+    /// Albums from the most recent session, for the sleeves on the 3D desk.
+    func deskSleeves() -> [DeskSleeve] {
+        _ = sessions.artworkRevision
+        guard let session = sessions.sessions.first else { return [] }
+        return session.albums.prefix(6).map { album in
+            DeskSleeve(id: album.id, image: sessions.artwork(for: album.coverTrack.trackKey), track: album.coverTrack)
+        }
+    }
+
+    /// "On the desk: Friday late night · 6 songs", under the now-playing line.
+    func deskNote() -> String? {
+        guard let session = sessions.sessions.first else { return nil }
+        let songs = session.playedTracks.count
+        let prefix = sessions.isLive(session) ? "This session" : "On the desk"
+        return "\(prefix): \(session.title()) · \(songs) song\(songs == 1 ? "" : "s")"
     }
 
     /// Right-click menu on the widget itself.
