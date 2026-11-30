@@ -212,16 +212,20 @@ extension SceneTurntableView {
         let moved = dx * dx + dy * dy > 9
         let point = convert(event.locationInWindow, from: nil)
 
+        // A real click jiggles by a pixel or two. Until the pointer has really
+        // moved, it is still a click: grabbing the arm or the record on that
+        // jiggle used to leave them held after the click ended.
+        let wasDragging = interaction.didDrag
+        interaction.didDrag = wasDragging || moved
         switch interaction.pressed {
         case .tonearm:
-            interaction.didDrag = interaction.didDrag || moved
+            guard interaction.didDrag else { return }
             dragArm(to: point)
         case .record:
-            interaction.didDrag = interaction.didDrag || moved
+            guard interaction.didDrag else { return }
             scratch(to: point)
         default:
-            if moved, !interaction.didDrag {
-                interaction.didDrag = true
+            if moved, !wasDragging {
                 hoverCard.isHidden = true
                 window?.performDrag(with: start)
             }
@@ -232,6 +236,18 @@ extension SceneTurntableView {
         defer {
             interaction.mouseDownEvent = nil
             interaction.pressed = .none
+            // Whatever happened, nothing stays in the hand once the button is up.
+            if interaction.scratchAngle != nil {
+                interaction.scratchAngle = nil
+                interaction.scratchTotal = 0
+                driver.hold(at: nil)
+                renderBurst(isPlayingTrack ? 0 : 4.5)
+            }
+            if interaction.armDragAngle != nil {
+                interaction.armDragAngle = nil
+                moveArm(duration: 0.35)
+                renderBurst(0.6)
+            }
         }
         guard interaction.mouseDownEvent != nil else { return }
         let point = convert(event.locationInWindow, from: nil)

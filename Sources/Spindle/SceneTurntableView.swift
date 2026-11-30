@@ -530,6 +530,7 @@ final class SpinDriver: NSObject, SCNSceneRendererDelegate, @unchecked Sendable 
     /// While set, a hand is on the record: it sits at this angle.
     func hold(at angle: Double?) { state.withLock { $0.held = angle } }
     var currentAngle: Double { state.withLock { $0.physics.angle } }
+    var isHeld: Bool { state.withLock { $0.held != nil } }
     func setRPM(_ rpm: Double) { state.withLock { $0.rpm = rpm } }
 
     func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
