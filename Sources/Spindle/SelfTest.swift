@@ -76,6 +76,19 @@ private final class Walkthrough {
             send(.leftMouseUp, NSPoint(x: record.x + radius * cos(0.1), y: record.y + radius * sin(0.1)))
         }
 
+        // A real click on the record wobbles a pixel between down and up.
+        // It must toggle playback and leave the record free to spin.
+        await step("08b-clicked-record-with-jiggle", wait: 1) {
+            send(.leftMouseDown, record)
+            send(.leftMouseDragged, NSPoint(x: record.x + 1, y: record.y - 1))
+            send(.leftMouseUp, NSPoint(x: record.x + 1, y: record.y - 1))
+        }
+        await step("08c-clicked-record-again", wait: 1) {
+            send(.leftMouseDown, record)
+            send(.leftMouseDragged, NSPoint(x: record.x - 1, y: record.y + 1))
+            send(.leftMouseUp, NSPoint(x: record.x - 1, y: record.y + 1))
+        }
+
         await step("09-clicked-knob") {
             send(.leftMouseDown, knob)
             send(.leftMouseUp, knob)
@@ -135,6 +148,6 @@ private final class Walkthrough {
         try? task.run()
         task.waitUntilExit()
         let position = view.nowPlaying?.position(at: Date()).map { String(format: "%.1f", $0) } ?? "-"
-        log.append("\(name): card=\(view.hoverCard.isHidden ? "hidden" : "shown") topDown=\(view.topDown) track=\(view.nowPlaying?.title ?? "-") position=\(position) playing=\(view.nowPlaying?.isPlaying ?? false) rpm=\(view.style.rpm)")
+        log.append("\(name): card=\(view.hoverCard.isHidden ? "hidden" : "shown") topDown=\(view.topDown) track=\(view.nowPlaying?.title ?? "-") position=\(position) playing=\(view.nowPlaying?.isPlaying ?? false) rpm=\(view.style.rpm) held=\(view.driver.isHeld) continuous=\(view.rendersContinuously)")
     }
 }
